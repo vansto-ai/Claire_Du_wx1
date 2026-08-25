@@ -113,8 +113,7 @@ def read_txt_content(raw_bytes: bytes, source_name: str):
     if not data_rows:
         return pd.DataFrame()
 
-    df = pd.DataFrame(data_rows)
-    return df
+    return pd.DataFrame(data_rows)
 
 
 def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
@@ -149,12 +148,10 @@ def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
     if not frames:
         return pd.DataFrame(), 0
 
-    merged = pd.concat(frames, ignore_index=True)
-    return merged, total_rows
+    return pd.concat(frames, ignore_index=True), total_rows
 
 
 def resolve_required_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """支持新字段名与旧字段名别名兼容。"""
     if df.empty:
         return df
 
@@ -185,8 +182,7 @@ def build_clean_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     df = resolve_required_columns(raw_df.copy())
     missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing:
-        missing_label = ", ".join(missing)
-        raise ValueError(f"缺少必要字段：{missing_label}")
+        raise ValueError(f"缺少必要字段：{', '.join(missing)}")
 
     df["__source_file__"] = df.get("__source_file__", "unknown.txt")
     df["__line_no__"] = pd.to_numeric(df.get("__line_no__", 0), errors="coerce").fillna(0).astype(int)
@@ -195,7 +191,6 @@ def build_clean_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     df["借贷类型"] = df["借贷类型"].astype(str).str.strip()
     df["交易金额（分）"] = df["交易金额（分）"].map(coerce_numeric)
     df["对手方接收金额（分）"] = df["对手方接收金额（分）"].map(coerce_numeric)
-
     df["对手侧账户名称"] = df["对手侧账户名称"].fillna("").astype(str).str.strip()
     df["对手方ID"] = df["对手方ID"].fillna("").astype(str).str.strip()
 
@@ -310,7 +305,12 @@ def analyze_packets(df: pd.DataFrame):
     for (name, uid), count in member_counts.items():
         member_rows.append({"对手侧账户名称": name, "对手方ID": uid, "出现红包数": count})
 
-    member_df = pd.DataFrame(member_rows).sort_values(["出现红包数", "对手侧账户名称", "对手方ID"], ascending=[False, True, True]).reset_index(drop=True)
+    if member_rows:
+        member_df = pd.DataFrame(member_rows)
+        member_df = member_df.sort_values(["出现红包数", "对手侧账户名称", "对手方ID"], ascending=[False, True, True]).reset_index(drop=True)
+    else:
+        member_df = pd.DataFrame(columns=["对手侧账户名称", "对手方ID", "出现红包数"])
+
     packet_df = pd.DataFrame(
         [
             {
@@ -320,7 +320,8 @@ def analyze_packets(df: pd.DataFrame):
                 "成员数量": packet["成员数量"],
             }
             for packet in formal_packets
-        ]
+        ],
+        columns=["红包编号", "发出时间", "红包金额", "成员数量"],
     )
     abnormal_df = pd.DataFrame(
         [
@@ -334,7 +335,8 @@ def analyze_packets(df: pd.DataFrame):
                 "异常行号": item["异常行号"],
             }
             for item in abnormal_packets
-        ]
+        ],
+        columns=["红包编号", "发出时间", "红包金额", "累计金额", "状态", "异常位置", "异常行号"],
     )
     return formal_packets, member_df, packet_df, abnormal_df
 
