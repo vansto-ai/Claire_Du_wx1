@@ -11,12 +11,19 @@ import streamlit as st
 
 REQUIRED_COLUMNS = [
     "交易时间",
-    "借贷关系",
+    "借贷类型",
     "交易金额（分）",
-    "对方接收金额（分）",
+    "对手方接收金额（分）",
     "对手侧账户名称",
     "对手方ID",
 ]
+
+LEGACY_ALIASES = {
+    "借贷关系": "借贷类型",
+    "对方接收金额（分）": "对手方接收金额（分）",
+    "对方接收金额": "对手方接收金额（分）",
+    "对手方接收金额（分）": "对手方接收金额（分）",
+}
 
 
 def normalize_name(value: object) -> str:
@@ -112,7 +119,6 @@ def read_txt_content(raw_bytes: bytes, source_name: str):
 
 def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
     frames = []
-    valid_count = 0
     total_rows = 0
 
     for uploaded in uploaded_files:
@@ -131,7 +137,6 @@ def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
                     df = read_txt_content(data, os.path.basename(member))
                     if not df.empty:
                         frames.append(df)
-                        valid_count += 1
                         total_rows += len(df)
         else:
             if not name.lower().endswith(".txt"):
@@ -139,7 +144,6 @@ def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
             df = read_txt_content(raw, name)
             if not df.empty:
                 frames.append(df)
-                valid_count += 1
                 total_rows += len(df)
 
     if not frames:
@@ -149,41 +153,48 @@ def parse_uploaded_files(uploaded_files: Iterable) -> Tuple[pd.DataFrame, int]:
     return merged, total_rows
 
 
-def align_columns(df: pd.DataFrame) -> pd.DataFrame:
+def resolve_required_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """支持新字段名与旧字段名别名兼容。"""
     if df.empty:
         return df
 
-    normalized_map = {normalize_header(col): col for col in df.columns}
-    rename_map = {}
-    for required in REQUIRED_COLUMNS:
-        key = normalize_header(required)
-        if key in normalized_map:
-            rename_map[normalized_map[key]] = required
+    mapping = {}
+    normalized_to_original = {normalize_header(col): col for col in df.columns}
 
-    if not rename_map:
+    for required in REQUIRED_COLUMNS:
+        target_key = normalize_header(required)
+        if target_key in normalized_to_original:
+            mapping[normalized_to_original[target_key]] = required
+            continue
+
+        for old_name, real_name in LEGACY_ALIASES.items():
+            if required == real_name and normalize_header(old_name) in normalized_to_original:
+                mapping[normalized_to_original[normalize_header(old_name)]] = required
+                break
+
+    if not mapping:
         return df
 
-    df = df.rename(columns=rename_map)
-    return df
+    return df.rename(columns=mapping)
 
 
 def build_clean_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
     if raw_df.empty:
         return raw_df
 
-    df = align_columns(raw_df.copy())
+    df = resolve_required_columns(raw_df.copy())
     missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing:
         missing_label = ", ".join(missing)
         raise ValueError(f"缺少必要字段：{missing_label}")
 
-    df["__source_file____"] = df.get("__source_file__", "unknown.txt")
+    df["__source_file__"] = df.get("__source_file__", "unknown.txt")
     df["__line_no__"] = pd.to_numeric(df.get("__line_no__", 0), errors="coerce").fillna(0).astype(int)
 
     df["交易时间"] = pd.to_datetime(df["交易时间"], errors="coerce")
-    df["借贷关系"] = df["借贷关系"].astype(str).str.strip()
+    df["借贷类型"] = df["借贷类型"].astype(str).str.strip()
     df["交易金额（分）"] = df["交易金额（分）"].map(coerce_numeric)
-    df["对方接收金额（分）"] = df["对方接收金额（分）"].map(coerce_numeric)
+    df["对手方接收金额（分）"] = df["对手方接收金额（分）"].map(coerce_numeric)
 
     df["对手侧账户名称"] = df["对手侧账户名称"].fillna("").astype(str).str.strip()
     df["对手方ID"] = df["对手方ID"].fillna("").astype(str).str.strip()
@@ -195,9 +206,9 @@ def build_clean_dataframe(raw_df: pd.DataFrame) -> pd.DataFrame:
 
 def is_packet_start(row: pd.Series) -> bool:
     try:
-        rel = str(row.get("借贷关系", "")).strip()
+        rel = str(row.get("借贷类型", "")).strip()
         amount = float(row.get("交易金额（分）", 0) or 0)
-        receive = float(row.get("对方接收金额（分）", 0) or 0)
+        receive = float(row.get("对手方接收金额（分）", 0) or 0)
         return rel == "出" and receive < amount
     except Exception:
         return False
@@ -210,7 +221,7 @@ def build_member_summary(packet_rows: List[pd.Series]) -> List[dict]:
             {
                 "对手侧账户名称": str(row.get("对手侧账户名称", "")),
                 "对手方ID": str(row.get("对手方ID", "")),
-                "领取金额": float(row.get("对方接收金额（分）", 0) or 0),
+                "领取金额": float(row.get("对手方接收金额（分）", 0) or 0),
                 "来源文件": str(row.get("__source_file__", "")),
                 "原始行号": int(row.get("__line_no__", 0) or 0),
             }
@@ -222,7 +233,6 @@ def analyze_packets(df: pd.DataFrame):
     formal_packets = []
     abnormal_packets = []
     member_counts = defaultdict(int)
-    member_names = defaultdict(str)
 
     i = 0
     while i < len(df):
@@ -240,7 +250,7 @@ def analyze_packets(df: pd.DataFrame):
 
         while j < len(df):
             current = df.iloc[j]
-            amount = float(current.get("对方接收金额（分）", 0) or 0)
+            amount = float(current.get("对手方接收金额（分）", 0) or 0)
             packet_rows.append(current)
             cumulative += amount
 
@@ -276,7 +286,6 @@ def analyze_packets(df: pd.DataFrame):
                 for item in details:
                     key = (item["对手侧账户名称"], item["对手方ID"])
                     member_counts[key] += 1
-                    member_names[key] = item["对手侧账户名称"]
                 i = j + 1
                 break
 
